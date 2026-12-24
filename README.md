@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # NeuroVision: Brain MRI Research Prototype
 
 A Streamlit research application for image-level brain MRI classification, optional pixel-mask segmentation, model explanations, evaluation, and downloadable reports. It is designed to run against the `Training/` and `Testing/` class-folder dataset already in this repository.
@@ -115,3 +116,7 @@ The script trains a U-Net with binary cross-entropy plus Dice loss and reports v
 ## Privacy and deployment
 
 The prototype does not intentionally persist uploaded images, but hosting platforms, proxies, or deployment logs may retain data. Use only de-identified data with proper authorization. Do not deploy for clinical use or expose a public upload endpoint for patient studies.
+=======
+# Brain_tumor_detection
+company weekly task
+>>>>>>> 1f858972c98e7e31a51c8bec7e0000170c827cf3
