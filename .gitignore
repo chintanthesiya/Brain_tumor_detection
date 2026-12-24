@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.streamlit/secrets.toml
+models/*.keras
+models/*.h5
+models/*.json
+!models/.gitkeep
+data/segmentation/
+!data/segmentation/README.md
