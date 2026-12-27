@@ -1,34 +1,30 @@
 from __future__ import annotations
 
-import io
-import json
-import sys
+import re
 from datetime import datetime, timezone
-from importlib.util import find_spec
-from xml.sax.saxutils import escape
+from pathlib import Path
 
-import matplotlib.pyplot as plt
-import numpy as np
+import pandas as pd
 import streamlit as st
-from PIL import Image
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Image as ReportImage
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from src.mri_models import (
-    MODEL_DIR,
-    compute_occlusion_map,
-    load_classifier,
-    load_segmenter,
-    predict_class,
-    predict_mask,
-)
+from course_recommender import load_courses, recommend_courses
+
+
+PROFILE_FILE = Path(__file__).resolve().with_name("student_profiles.csv")
+PROFILE_COLUMNS = [
+    "email",
+    "full_name",
+    "current_course",
+    "interests",
+    "skills",
+    "learning_goal",
+    "updated_at",
+]
+
 
 st.set_page_config(
-    page_title="NeuroVision | MRI Research",
-    page_icon="🧠",
+    page_title="Coursewise | Learning dashboard",
+    page_icon="📘",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -36,519 +32,472 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .stApp { background: #f5f7fb; color: #172b3a; }
-    .stApp h1, .stApp h2, .stApp h3, .stApp p, .stApp label,
-    .stApp [data-testid="stMarkdownContainer"] { color: #172b3a; }
-    .notice, .notice b { color: #493817 !important; }
-    [data-testid="stSidebar"] { background: #ffffff; }
-    [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2,
-    [data-testid="stSidebar"] h3, [data-testid="stSidebar"] p,
-    [data-testid="stSidebar"] label { color: #172b3a; }
-    .block-container { padding-top: 2rem; max-width: 1280px; }
-    .hero { padding: 1.6rem 1.8rem; border-radius: 18px; color: white;
-            background: linear-gradient(120deg, #10243a, #174f66); margin-bottom: 1.2rem; }
-    .hero h1 { margin: 0 0 .4rem 0; font-size: 2.2rem; }
-    .hero p { margin: 0; color: #d3e6ee; }
-    .notice { padding: 1rem; border-left: 4px solid #d69335; background: #fff7e8;
-              border-radius: 8px; color: #493817; }
+    :root {
+        color-scheme: light;
+        --ink: #17324d;
+        --muted: #647b91;
+        --navy: #0b2e4f;
+        --teal: #0d96aa;
+        --line: #d8e5ef;
+    }
+    [data-testid="stAppViewContainer"] {
+        background: #f2f7fb;
+        color: var(--ink);
+    }
+    [data-testid="stHeader"] { background: rgba(242, 247, 251, .92); }
+    .main .block-container {
+        max-width: 1440px;
+        padding: 2rem 2.5rem 3rem;
+    }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #0b2e4f 0%, #105472 100%);
+    }
+    [data-testid="stSidebar"] * { color: #f5fbff; }
+    [data-testid="stSidebar"] [data-testid="stRadio"] label {
+        border-radius: 8px;
+        padding: .35rem .5rem;
+    }
+    .eyebrow {
+        color: #a6dce7;
+        font-size: .72rem;
+        font-weight: 700;
+        letter-spacing: .18em;
+        text-transform: uppercase;
+        margin-bottom: .55rem;
+    }
+    .hero {
+        background: linear-gradient(115deg, #0b2e4f, #087f9a);
+        border-radius: 18px;
+        color: white;
+        padding: 1.7rem 2rem;
+        margin-bottom: 1.25rem;
+        box-shadow: 0 12px 28px rgba(11, 46, 79, .12);
+    }
+    .hero h1 { color: white; margin: 0; font-size: 2rem; }
+    .hero p { color: #d6eaf2; margin: .45rem 0 0; }
+    [data-testid="stMetric"] {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 13px;
+        padding: 1rem 1.1rem;
+        box-shadow: 0 5px 16px rgba(26, 68, 97, .04);
+    }
+    [data-testid="stMetricLabel"] { color: var(--muted); }
+    [data-testid="stMetricValue"] { color: #126284; }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        background: white;
+        border-color: var(--line);
+        border-radius: 13px;
+    }
+    [data-testid="stForm"] {
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 1.2rem 1.35rem;
+    }
+    .section-heading {
+        border-left: 4px solid #12a6b5;
+        padding-left: .75rem;
+        margin: 1.5rem 0 .9rem;
+    }
+    .section-heading h2 { font-size: 1.2rem; margin: 0; color: #173d59; }
+    .section-heading p { color: var(--muted); margin: .25rem 0 0; }
+    .stButton button, [data-testid="stFormSubmitButton"] button {
+        background: #087f9a;
+        color: white;
+        border: 0;
+        border-radius: 8px;
+        font-weight: 650;
+    }
+    .stButton button:hover, [data-testid="stFormSubmitButton"] button:hover {
+        background: #08647c;
+        color: white;
+    }
+    a { color: #087f9a !important; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 
-@st.cache_resource
-def get_models():
-    return load_classifier(), load_segmenter()
+@st.cache_data
+def get_catalogue() -> pd.DataFrame:
+    return load_courses()
 
 
-def load_evaluation() -> dict | None:
-    path = MODEL_DIR / "classifier_evaluation.json"
-    if not path.is_file():
-        return None
-    with path.open("r", encoding="utf-8") as file:
-        result = json.load(file)
-    if not isinstance(result, dict):
-        raise ValueError(f"Invalid classifier evaluation file: {path}")
-    return result
-
-
-def _report_image(image: Image.Image) -> tuple[ReportImage, io.BytesIO]:
-    buffer = io.BytesIO()
-    preview = image.convert("RGB").copy()
-    preview.thumbnail((700, 700))
-    preview.save(buffer, format="JPEG", quality=88)
-    buffer.seek(0)
-    width = min(300, preview.width)
-    height = width * preview.height / preview.width
-    return ReportImage(buffer, width=width, height=height), buffer
-
-
-def build_report(
-    filename: str,
-    predicted_class: str,
-    top_score: float,
-    class_scores: dict[str, float],
-    area_percent: float | None,
-    evaluation: dict | None,
-    image: Image.Image,
-    mask_overlay: Image.Image | None,
-) -> bytes:
-    buffer = io.BytesIO()
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=letter,
-        title="Brain MRI Research Assessment",
-        leftMargin=48,
-        rightMargin=48,
-    )
-    styles = getSampleStyleSheet()
-    scan_figure, scan_buffer = _report_image(image)
-    story = [
-        Paragraph("Brain MRI Research Assessment", styles["Title"]),
-        Spacer(1, 8),
-        Paragraph(
-            "<b>Research use only — not a diagnosis.</b> Do not use this output for "
-            "treatment or care decisions. A qualified clinician must interpret medical imaging.",
-            styles["BodyText"],
-        ),
-        Spacer(1, 12),
-        scan_figure,
-        Spacer(1, 10),
-    ]
-    rows = [
-        ["Field", "Result"],
-        ["Generated (UTC)", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")],
-        ["Uploaded image", escape(filename)],
-        ["Predicted image category", escape(predicted_class)],
-        ["Top-class softmax score (uncalibrated)", f"{top_score:.1%}"],
-        ["Model input", "RGB image resized to 224 × 224 pixels"],
-        [
-            "Training / validation images",
-            f"{evaluation.get('training_images', 'not recorded')} / "
-            f"{evaluation.get('validation_images', 'not recorded')}"
-            if evaluation
-            else "Evaluation metadata not available",
-        ],
-        [
-            "Held-out Testing images",
-            str(evaluation.get("test_images", "not recorded"))
-            if evaluation
-            else "Evaluation metadata not available",
-        ],
-        [
-            "Predicted mask area",
-            f"{area_percent:.2f}% of the 256 × 256 output mask"
-            if area_percent is not None
-            else "Not available: no trained segmentation model",
-        ],
-        [
-            "Segmentation note",
-            "Model overlay is not a verified tumor boundary."
-            if mask_overlay is not None
-            else "The supplied dataset has image-level labels only; expert pixel masks are required.",
-        ],
-        ["Classifier", "MobileNetV2 transfer learning"],
-    ]
-    details = Table(rows, colWidths=[180, 335], repeatRows=1)
-    details.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#174f66")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5df")),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("PADDING", (0, 0), (-1, -1), 7),
-            ]
-        )
-    )
-    story.extend([details, Spacer(1, 12), Paragraph("Scores by class", styles["Heading2"])])
-    score_rows = [["Class", "Softmax score (not calibrated)"]]
-    score_rows.extend(
-        [escape(name), f"{score:.2%}"]
-        for name, score in sorted(class_scores.items(), key=lambda item: item[1], reverse=True)
-    )
-    score_table = Table(score_rows, colWidths=[180, 335], repeatRows=1)
-    score_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e7eef3")),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5df")),
-                ("PADDING", (0, 0), (-1, -1), 7),
-            ]
-        )
-    )
-    story.append(score_table)
-
-    if evaluation:
-        report = evaluation.get("classification_report", {})
-        macro = report.get("macro avg", {})
-        story.extend(
-            [
-                Spacer(1, 14),
-                Paragraph("Held-out Testing dataset evaluation", styles["Heading2"]),
-                Paragraph(
-                    f"Test images: {evaluation.get('test_images', 'not recorded')} · "
-                    f"Accuracy: {evaluation.get('test_accuracy', 0):.1%} · "
-                    f"Macro F1: {macro.get('f1-score', 0):.1%}",
-                    styles["BodyText"],
-                ),
-                Paragraph(
-                    f"Training images: {evaluation.get('training_images', 'not recorded')} · "
-                    f"Validation images: {evaluation.get('validation_images', 'not recorded')} · "
-                    f"Validation accuracy: {evaluation.get('validation_accuracy', 0):.1%}",
-                    styles["BodyText"],
-                ),
-                Paragraph(
-                    "These are dataset-level results, not the accuracy for this uploaded image.",
-                    styles["BodyText"],
-                ),
-                Spacer(1, 8),
-            ]
-        )
-        class_rows = [["Class", "Precision", "Recall", "F1", "Support"]]
-        for name in evaluation.get("class_names", []):
-            scores = report.get(name, {})
-            class_rows.append(
-                [
-                    escape(name),
-                    f"{scores.get('precision', 0):.1%}",
-                    f"{scores.get('recall', 0):.1%}",
-                    f"{scores.get('f1-score', 0):.1%}",
-                    str(scores.get("support", 0)),
-                ]
-            )
-        class_table = Table(class_rows, colWidths=[145, 95, 95, 80, 85], repeatRows=1)
-        class_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e7eef3")),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5df")),
-                    ("PADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
-        story.extend([class_table, Spacer(1, 10)])
-
-        matrix = evaluation.get("confusion_matrix")
-        names = evaluation.get("class_names", [])
-        if matrix and names:
-            story.append(Paragraph("Confusion matrix", styles["Heading3"]))
-            matrix_rows = [["Actual \\ Predicted"] + [escape(name) for name in names]]
-            matrix_rows.extend(
-                [[escape(names[index])] + [str(value) for value in row]
-                for index, row in enumerate(matrix)
-                if index < len(names)]
-            )
-            story.append(
-                Table(
-                    matrix_rows,
-                    colWidths=[110] + [75] * len(names),
-                    repeatRows=1,
-                )
-            )
-            story.append(Spacer(1, 10))
-
-    if mask_overlay is not None:
-        overlay_figure, overlay_buffer = _report_image(mask_overlay)
-        story.extend(
-            [
-                Paragraph("Model mask overlay", styles["Heading2"]),
-                overlay_figure,
-                Spacer(1, 10),
-            ]
-        )
-        _ = overlay_buffer
-
-    story.append(
-        Paragraph(
-            "A model score is not a calibrated probability or diagnosis and may be incorrect, "
-            "especially for images unlike the training data. Testing metrics are specific to "
-            "this dataset and do not establish clinical accuracy or external generalization. "
-            "The supplied class-folder dataset has no verified patient identifiers, so related "
-            "slices may occur across splits. A mask's pixel area is not physical tumor volume.",
-            styles["BodyText"],
-        )
-    )
-    document.build(story)
-    _ = scan_buffer
-    return buffer.getvalue()
-
-
-def make_overlay(image: Image.Image, mask: np.ndarray) -> Image.Image:
-    resized = image.convert("RGB").resize((mask.shape[1], mask.shape[0]))
-    base = np.asarray(resized, dtype=np.uint8)
-    tint = np.zeros_like(base)
-    tint[:, :, 0] = 255
-    alpha = (mask.astype(np.uint8) * 105)[:, :, None]
-    blended = (base * (1 - alpha / 255) + tint * (alpha / 255)).astype(np.uint8)
-    return Image.fromarray(blended)
-
-
-def render_training_panel() -> None:
-    st.subheader("Train the MRI classifier")
-    st.write(
-        "No trained classifier is saved yet. Train it from `Training/` and evaluate it "
-        "on `Testing/`. The first run downloads MobileNetV2 ImageNet weights and can take "
-        "several minutes."
-    )
-    st.caption(
-        "This dataset has image-level labels (glioma, meningioma, no tumor, pituitary), "
-        "not tumor-pixel annotations."
-    )
-    tensorflow_available = find_spec("tensorflow") is not None
-    windows_requires_older_python = sys.platform == "win32" and sys.version_info >= (3, 11)
-    if not tensorflow_available and windows_requires_older_python:
-        st.warning(
-            "TensorFlow is unavailable for this native Windows Python version. Install Python "
-            "3.10 first, stop this Streamlit process, then install dependencies and relaunch "
-            "from that supported environment."
-        )
-        st.code(
-            "py -3.10 -m venv .venv; "
-            ".\\.venv\\Scripts\\Activate.ps1; "
-            "python -m pip install -r requirements.txt; "
-            "streamlit run app.py",
-            language="powershell",
-        )
-        return
-    if not tensorflow_available:
-        st.warning(
-            "TensorFlow is not installed in the active Python environment. Install the project "
-            "requirements and restart Streamlit with that same environment."
-        )
-        return
-    if st.button("Train classifier from this dataset", type="primary"):
-        from src.classifier_training import train_classifier
-
-        progress = st.progress(0, text="Preparing dataset and model...")
-        status = st.empty()
-
-        def update_progress(current: int, total: int, phase: str) -> None:
-            progress.progress(min(current / total, 1.0), text=f"{phase}: epoch {current}/{total}")
-            status.info("Training in progress. Keep this page open until training finishes.")
-
-        try:
-            metrics = train_classifier(epoch_callback=update_progress)
-        except (FileNotFoundError, ImportError, OSError, RuntimeError, ValueError) as error:
-            st.error(f"Training failed: {error}")
-            return
-        get_models.clear()
-        st.success(
-            f"Training complete. Held-out Testing accuracy: {metrics['test_accuracy']:.1%} "
-            f"on {metrics['test_images']} images."
-        )
-        st.rerun()
-
-
-def main() -> None:
+def show_hero(title: str, subtitle: str, section: str) -> None:
     st.markdown(
-        """
+        f"""
         <div class="hero">
-          <h1>NeuroVision</h1>
-          <p>Brain MRI image classification, model evaluation, and transparent reporting</p>
+            <div class="eyebrow">COURSEWISE / {section}</div>
+            <h1>{title}</h1>
+            <p>{subtitle}</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+
+def section_heading(title: str, subtitle: str = "") -> None:
     st.markdown(
-        '<div class="notice"><b>Research use only.</b> This prototype is not a medical '
-        'device and does not provide a diagnosis. Never use its output to make clinical '
-        'decisions. A qualified clinician must review the scan.</div>',
+        f'<div class="section-heading"><h2>{title}</h2><p>{subtitle}</p></div>',
         unsafe_allow_html=True,
     )
-    st.write("")
 
-    with st.sidebar:
-        st.header("Analyze a scan")
-        upload = st.file_uploader(
-            "Upload one 2D MRI slice",
-            type=["jpg", "jpeg", "png"],
-            help="Single 2D image only; DICOM studies and 3D volumes are not supported.",
+
+def load_profiles() -> pd.DataFrame:
+    if not PROFILE_FILE.exists():
+        return pd.DataFrame(columns=PROFILE_COLUMNS)
+    profiles = pd.read_csv(PROFILE_FILE, dtype=str).fillna("")
+    missing_columns = set(PROFILE_COLUMNS) - set(profiles.columns)
+    if missing_columns:
+        raise ValueError(
+            "Student profile data is missing required columns: "
+            + ", ".join(sorted(missing_columns))
         )
-        show_explanation = st.checkbox("Show occlusion explanation", value=True)
+    return profiles[PROFILE_COLUMNS]
 
-    try:
-        classifier, segmenter = get_models()
-    except RuntimeError as error:
-        classifier, segmenter = None, None
-        st.error(f"Could not load a saved model: {error}")
-    evaluation = load_evaluation()
 
-    if upload is None:
-        if classifier is None:
-            render_training_panel()
-        else:
-            st.subheader("Research workflow")
-            st.write("The classifier is ready. Upload a 2D MRI slice to view its model output.")
-            if evaluation:
-                st.metric(
-                    "Held-out Testing accuracy (dataset-level)",
-                    f"{evaluation.get('test_accuracy', 0):.1%}",
-                )
-        with st.expander("Why is tumor segmentation not shown?"):
-            st.write(
-                "The supplied folders label complete images by category; they do not label "
-                "tumor pixels. Segmentation requires expert-annotated MRI/mask pairs. "
-                "This app will not draw a fabricated tumor boundary."
-            )
-        return
+def find_profile(profiles: pd.DataFrame, email: str) -> dict[str, str] | None:
+    normalized_email = email.strip().casefold()
+    if not normalized_email:
+        return None
+    matches = profiles[profiles["email"].str.casefold() == normalized_email]
+    if matches.empty:
+        return None
+    return matches.iloc[0].to_dict()
 
-    try:
-        image = Image.open(upload).convert("RGB")
-        image.load()
-    except (OSError, ValueError) as error:
-        st.error(f"Could not read the uploaded image: {error}")
-        return
 
-    left, right = st.columns([1, 1.35], gap="large")
-    with left:
-        st.subheader("Uploaded MRI slice")
-        st.image(image, use_container_width=True)
-        st.caption(f"{upload.name} · {image.width} × {image.height} px · RGB preview")
-
-    predicted_class = None
-    model_score = None
-    class_scores = None
-    area_percent = None
-    mask = None
-    with right:
-        st.subheader("Research output")
-        if classifier is None:
-            render_training_panel()
-        else:
-            try:
-                predicted_class, model_score, class_scores = predict_class(classifier, image)
-                st.metric("Predicted image category (not a diagnosis)", predicted_class)
-                st.metric("Top-class softmax score (uncalibrated)", f"{model_score:.1%}")
-                score_frame = {
-                    "Class": list(class_scores.keys()),
-                    "Uncalibrated softmax score": list(class_scores.values()),
-                }
-                st.bar_chart(
-                    score_frame,
-                    x="Class",
-                    y="Uncalibrated softmax score",
-                    horizontal=True,
-                )
-            except (ValueError, RuntimeError, OSError) as error:
-                st.error(f"Classification failed: {error}")
-
-        if segmenter is None:
-            with st.expander("Why is tumor segmentation not shown?"):
-                st.write(
-                    "The available data labels whole images, not tumor pixels. A segmentation "
-                    "model cannot be trained or verified without expert-annotated MRI/mask pairs."
-                )
-        else:
-            try:
-                mask = predict_mask(segmenter, image)
-                area_percent = float(mask.mean() * 100)
-                st.metric("Predicted mask area", f"{area_percent:.2f}% of 2D pixels")
-                st.image(
-                    make_overlay(image, mask),
-                    caption="Model-generated mask overlay (not a verified contour)",
-                    use_container_width=True,
-                )
-                st.caption("Pixel fraction only; not a physical volume or validated tumor burden.")
-            except (ValueError, RuntimeError, OSError) as error:
-                st.error(f"Segmentation failed: {error}")
-                mask = None
-
-    if predicted_class is not None and evaluation:
-        with st.expander("Held-out Testing evaluation"):
-            metric_columns = st.columns(3)
-            metric_columns[0].metric("Test accuracy", f"{evaluation.get('test_accuracy', 0):.1%}")
-            macro = evaluation.get("classification_report", {}).get("macro avg", {})
-            metric_columns[1].metric("Macro F1", f"{macro.get('f1-score', 0):.1%}")
-            metric_columns[2].metric("Test images", evaluation.get("test_images", "—"))
-            class_metrics = evaluation.get("classification_report", {})
-            class_rows = [
-                {
-                    "Class": name,
-                    "Precision": class_metrics.get(name, {}).get("precision", 0),
-                    "Recall": class_metrics.get(name, {}).get("recall", 0),
-                    "F1": class_metrics.get(name, {}).get("f1-score", 0),
-                    "Support": class_metrics.get(name, {}).get("support", 0),
-                }
-                for name in evaluation.get("class_names", [])
-            ]
-            if class_rows:
-                st.dataframe(class_rows, hide_index=True, use_container_width=True)
-            matrix = evaluation.get("confusion_matrix")
-            class_names = evaluation.get("class_names", [])
-            if matrix and class_names:
-                st.caption("Confusion matrix: rows are actual classes; columns are predicted classes.")
-                matrix_rows = [
-                    {
-                        "Actual class": class_names[index],
-                        **{
-                            name: value
-                            for name, value in zip(class_names, row)
-                        },
-                    }
-                    for index, row in enumerate(matrix)
-                    if index < len(class_names)
-                ]
-                st.dataframe(matrix_rows, hide_index=True, use_container_width=True)
-            st.caption(
-                "Dataset-level results do not describe the accuracy of this scan. Patient-level "
-                "separation cannot be verified because the dataset has no patient identifiers."
-            )
-
-    if classifier is not None and predicted_class is not None and show_explanation:
-        with st.expander("Model explanation (occlusion sensitivity)"):
-            try:
-                explanation = compute_occlusion_map(classifier, image)
-                figure, axis = plt.subplots(figsize=(6, 5))
-                axis.imshow(image.resize((224, 224)))
-                axis.imshow(explanation, cmap="magma", alpha=0.48)
-                axis.axis("off")
-                axis.set_title("Regions influencing the top-class score")
-                st.pyplot(figure, clear_figure=True)
-                plt.close(figure)
-                st.caption(
-                    "This approximates score sensitivity. Highlighted regions are not proof "
-                    "of tumor location."
-                )
-            except (ValueError, RuntimeError, OSError) as error:
-                st.error(f"Could not calculate the explanation: {error}")
-
-    st.divider()
-    st.subheader("Download assessment")
-    if predicted_class is None or class_scores is None or model_score is None:
-        st.info("A scan-specific report is available after the trained classifier produces an output.")
+def save_profile(profile: dict[str, str]) -> pd.DataFrame:
+    profiles = load_profiles()
+    email = profile["email"].strip().casefold()
+    profile["email"] = email
+    profile["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    matches = profiles["email"].str.casefold() == email
+    if matches.any():
+        for column in PROFILE_COLUMNS:
+            profiles.loc[matches, column] = profile[column]
     else:
-        overlay = make_overlay(image, mask) if mask is not None else None
-        report = build_report(
-            upload.name,
-            predicted_class,
-            model_score,
-            class_scores,
-            area_percent,
-            evaluation,
-            image,
-            overlay,
+        profiles = pd.concat(
+            [profiles, pd.DataFrame([profile], columns=PROFILE_COLUMNS)],
+            ignore_index=True,
         )
-        st.download_button(
-            "Download detailed research assessment (PDF)",
-            data=report,
-            file_name="brain_mri_research_assessment.pdf",
-            mime="application/pdf",
-        )
-
-    with st.expander("Scope and limitations"):
-        st.markdown(
-            """
-            - **Supported image labels:** glioma, meningioma, no tumor, and pituitary.
-            - **Classification:** one label per uploaded 2D slice, not a whole-study diagnosis.
-            - **Segmentation:** requires a separately trained model and expert pixel masks.
-            - **Generalization:** scanner/site performance must be evaluated on independent,
-              patient-separated external data.
-            - **Privacy:** do not upload identifiable or sensitive scans to a public deployment.
-            """
-        )
+    profiles.to_csv(PROFILE_FILE, index=False)
+    return profiles
 
 
-if __name__ == "__main__":
-    main()
+def skill_text(skills: str) -> str:
+    return " ".join(skill.strip() for skill in skills.split(",") if skill.strip())
+
+
+def render_recommendations(results: pd.DataFrame) -> None:
+    section_heading(
+        "Recommended for you",
+        "Ranked by textual relevance to your interests, skills, and goal.",
+    )
+    for _, course in results.iterrows():
+        with st.container(border=True):
+            title_column, rating_column, match_column = st.columns([5, 1.3, 1.5])
+            with title_column:
+                st.markdown(f"### {course['Course Name']}")
+                st.write(f"**Provider:** {course['University'] or 'Not specified'}")
+                st.write(f"**Level:** {course['Difficulty Level']}")
+            with rating_column:
+                st.metric("Rating", f"{course['Course Rating']:.1f} / 5")
+            with match_column:
+                st.metric("Text match", f"{course['Match']:.0%}")
+            st.progress(float(course["Match"]))
+            if course["Course URL"]:
+                st.link_button("View course", course["Course URL"])
+    st.caption("Text match is a relevance score, not a probability of success or course quality.")
+
+
+courses = get_catalogue()
+try:
+    profiles = load_profiles()
+except (OSError, pd.errors.ParserError, UnicodeDecodeError, ValueError) as error:
+    st.error(f"Unable to read saved student profiles: {error}")
+    st.stop()
+
+with st.sidebar:
+    st.markdown("# 📘 Coursewise")
+    st.caption("STUDENT LEARNING DASHBOARD")
+    st.divider()
+    st.markdown("**WORKSPACE**")
+    page = st.radio(
+        "Workspace",
+        ["Data Overview", "Course Recommendations", "Student Profile"],
+        label_visibility="collapsed",
+    )
+    st.divider()
+    st.markdown("**CATALOGUE**")
+    st.caption(f"{len(courses):,} courses · {courses['University'].nunique():,} providers")
+    st.caption("Coursera course catalogue")
+
+
+if page == "Data Overview":
+    show_hero(
+        "Student learning dashboard",
+        "Explore the course catalogue, compare learning levels, and discover your next course.",
+        "01 · OVERVIEW",
+    )
+
+    first, second, third, fourth = st.columns(4)
+    first.metric("Courses", f"{len(courses):,}")
+    second.metric("Universities & providers", f"{courses['University'].nunique():,}")
+    third.metric("Average course rating", f"{courses['Course Rating'].mean():.2f} / 5")
+    fourth.metric("Learning levels", f"{courses['Difficulty Level'].nunique():,}")
+
+    section_heading("Catalogue analytics", "A snapshot of courses available in the Coursera dataset.")
+    left, right = st.columns(2)
+
+    level_order = ["Beginner", "Intermediate", "Advanced", "Conversant", "Unknown"]
+    level_counts = (
+        courses["Difficulty Level"]
+        .value_counts()
+        .reindex(level_order, fill_value=0)
+        .rename("Courses")
+        .to_frame()
+    )
+    with left:
+        with st.container(border=True):
+            st.markdown("#### Courses by difficulty")
+            st.bar_chart(level_counts, color="#0d96aa", height=300)
+
+    rating_bins = pd.cut(
+        courses["Course Rating"],
+        bins=[0, 3, 3.5, 4, 4.5, 5.01],
+        labels=["Up to 3.0", "3.0–3.5", "3.5–4.0", "4.0–4.5", "4.5–5.0"],
+    )
+    rating_counts = (
+        rating_bins.value_counts(sort=False)
+        .rename("Courses")
+        .to_frame()
+    )
+    with right:
+        with st.container(border=True):
+            st.markdown("#### Course rating distribution")
+            st.bar_chart(rating_counts, color="#6d74d8", height=300)
+
+    providers = (
+        courses["University"].replace("", "Not specified").value_counts().head(10)
+        .rename("Courses")
+        .to_frame()
+    )
+    section_heading("Course catalogue", "Filter and browse a sample of the available courses.")
+    selected_level = st.selectbox(
+        "Filter by difficulty",
+        ["All levels"] + sorted(courses["Difficulty Level"].unique().tolist()),
+    )
+    filtered_courses = courses
+    if selected_level != "All levels":
+        filtered_courses = courses[courses["Difficulty Level"] == selected_level]
+    left, right = st.columns([1.15, 1])
+    with left:
+        st.dataframe(
+            filtered_courses[
+                ["Course Name", "University", "Difficulty Level", "Course Rating", "Course URL"]
+            ].head(25),
+            column_config={
+                "Course URL": st.column_config.LinkColumn("Course link", display_text="Open course")
+            },
+            hide_index=True,
+        )
+    with right:
+        with st.container(border=True):
+            st.markdown("#### Providers with most courses")
+            st.bar_chart(providers, color="#17a982", height=390)
+
+
+elif page == "Course Recommendations":
+    show_hero(
+        "Find your next course",
+        "Share your interests and goals to get personalized suggestions from the Coursera catalogue.",
+        "02 · RECOMMENDATIONS",
+    )
+    st.markdown(
+        "### Tell us what you want to learn\n"
+        "The recommendation model compares your interests with course titles, skills, and descriptions."
+    )
+
+    profile_email = st.text_input(
+        "Load interests from a saved profile (email)",
+        key="recommendation_profile_email",
+        placeholder="Enter the email used when saving your profile",
+    )
+    if st.button("Use saved profile"):
+        st.session_state.pop("recommendation_error", None)
+        st.session_state.pop("recommendations", None)
+        profile = find_profile(profiles, profile_email)
+        if profile is None:
+            st.error("No saved profile was found for that email.")
+        else:
+            st.session_state["recommendation_interest"] = profile["interests"]
+            st.session_state["recommendation_skill"] = skill_text(profile["skills"])
+            st.session_state["recommendation_goal"] = profile["learning_goal"]
+            st.session_state.pop("recommendation_error", None)
+            st.session_state.pop("recommendations", None)
+            st.success(f"Loaded profile for {profile['full_name']}. Review or edit the inputs below.")
+
+    with st.form("course_preferences"):
+        course_interest = st.text_input(
+            "Course or topic of interest",
+            placeholder="For example: data science",
+            key="recommendation_interest",
+        )
+        skill = st.text_input(
+            "Your skill or a skill you want to learn",
+            placeholder="For example: python programming",
+            key="recommendation_skill",
+        )
+        goal = st.text_input(
+            "Your learning or career goal",
+            placeholder="For example: become a data analyst",
+            key="recommendation_goal",
+        )
+        submitted = st.form_submit_button("Recommend courses", type="primary")
+
+    if submitted:
+        results, error_message = recommend_courses(course_interest, skill, goal)
+        st.session_state["recommendation_error"] = error_message
+        st.session_state["recommendations"] = results
+
+    error_message = st.session_state.get("recommendation_error")
+    results = st.session_state.get("recommendations")
+    if error_message:
+        st.error(error_message)
+    elif results is not None:
+        render_recommendations(results)
+    else:
+        section_heading("How to get a useful match", "A few specific words help the model find relevant courses.")
+        st.info(
+            "Try a topic, a skill, and a concrete learning goal. "
+            "Example: data science · Python programming · become a data analyst."
+        )
+
+
+else:
+    show_hero(
+        "Your student profile",
+        "Save your learning interests and skills to get personalized course suggestions.",
+        "03 · PROFILE",
+    )
+    st.info(
+        "This demo stores profile details locally in `student_profiles.csv`. "
+        "It has no sign-in or password protection; use test data for public demos."
+    )
+
+    def clear_profile_fields() -> None:
+        for field in ("profile_name", "profile_course", "profile_interests", "profile_skills", "profile_goal"):
+            st.session_state[field] = ""
+        st.session_state["active_profile_email"] = ""
+        st.session_state.pop("profile_recommendation_error", None)
+        st.session_state.pop("profile_recommendations", None)
+
+    profile_email = st.text_input(
+        "Student email (profile lookup)",
+        key="profile_email",
+        on_change=clear_profile_fields,
+        placeholder="Enter the email you want to use for this profile",
+    )
+    load_column, _ = st.columns([1, 3])
+    with load_column:
+        load_clicked = st.button("Load saved profile")
+    if load_clicked:
+        profile = find_profile(profiles, profile_email)
+        if profile is None:
+            st.session_state["active_profile_email"] = ""
+            st.session_state.pop("profile_recommendation_error", None)
+            st.session_state.pop("profile_recommendations", None)
+            st.warning("No profile was found. Add your details below to create one.")
+        else:
+            st.session_state["profile_name"] = profile["full_name"]
+            st.session_state["profile_course"] = profile["current_course"]
+            st.session_state["profile_interests"] = profile["interests"]
+            st.session_state["profile_skills"] = profile["skills"]
+            st.session_state["profile_goal"] = profile["learning_goal"]
+            st.session_state["active_profile_email"] = profile["email"]
+            st.session_state.pop("profile_recommendation_error", None)
+            st.session_state.pop("profile_recommendations", None)
+            st.success(f"Profile loaded for {profile['full_name']}.")
+
+    for field in ("profile_name", "profile_course", "profile_interests", "profile_skills", "profile_goal"):
+        st.session_state.setdefault(field, "")
+    with st.form("student_profile"):
+        full_name = st.text_input("Full name", key="profile_name")
+        current_course = st.text_input(
+            "Current course or field of study",
+            key="profile_course",
+            placeholder="For example: computer science",
+        )
+        interests = st.text_input(
+            "Course topic or learning interest",
+            key="profile_interests",
+            placeholder="For example: data science",
+        )
+        skills = st.text_input(
+            "Skills (comma-separated)",
+            key="profile_skills",
+            placeholder="For example: Python, data analysis, SQL",
+        )
+        learning_goal = st.text_input(
+            "Learning or career goal",
+            key="profile_goal",
+            placeholder="For example: become a data analyst",
+        )
+        save_clicked = st.form_submit_button("Save student profile", type="primary")
+
+    if save_clicked:
+        normalized_email = profile_email.strip()
+        profile_values = {
+            "email": normalized_email,
+            "full_name": full_name.strip(),
+            "current_course": current_course.strip(),
+            "interests": interests.strip(),
+            "skills": ", ".join(item.strip() for item in skills.split(",") if item.strip()),
+            "learning_goal": learning_goal.strip(),
+            "updated_at": "",
+        }
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized_email):
+            st.error("Enter a valid email address to save and reopen this profile.")
+        elif not profile_values["full_name"]:
+            st.error("Enter your full name before saving the profile.")
+        else:
+            try:
+                profiles = save_profile(profile_values)
+            except OSError as error:
+                st.error(f"Unable to save the student profile: {error}")
+            else:
+                st.session_state["active_profile_email"] = normalized_email.casefold()
+                st.session_state.pop("profile_recommendation_error", None)
+                st.session_state.pop("profile_recommendations", None)
+                st.success("Student profile saved. You can load it again with this email.")
+
+    active_email = st.session_state.get("active_profile_email", "")
+    active_profile = find_profile(profiles, active_email) if active_email else None
+    if active_profile:
+        section_heading("Saved profile", "Your saved details are available to the recommender.")
+        first, second = st.columns(2)
+        with first:
+            st.write(f"**Name:** {active_profile['full_name']}")
+            st.write(f"**Current course or field:** {active_profile['current_course'] or 'Not provided'}")
+            st.write(f"**Skills:** {active_profile['skills'] or 'Not provided'}")
+        with second:
+            st.write(f"**Interests:** {active_profile['interests'] or 'Not provided'}")
+            st.write(f"**Learning goal:** {active_profile['learning_goal'] or 'Not provided'}")
+            st.caption(f"Last updated: {active_profile['updated_at']}")
+        if st.button("Recommend courses from my profile"):
+            results, error_message = recommend_courses(
+                active_profile["interests"],
+                skill_text(active_profile["skills"]),
+                active_profile["learning_goal"],
+            )
+            st.session_state["profile_recommendation_error"] = error_message
+            st.session_state["profile_recommendations"] = results
+
+        profile_error = st.session_state.get("profile_recommendation_error")
+        profile_results = st.session_state.get("profile_recommendations")
+        if profile_error:
+            st.error(profile_error)
+        elif profile_results is not None:
+            render_recommendations(profile_results)
